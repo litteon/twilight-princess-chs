@@ -134,6 +134,15 @@ def collect_images(meta):
 def overlay_entries(variant, space, region, language):
     """资源 -> [(zip 内路径, 文件路径)]：字库写进 Font<region>，消息写进 Msg<language>。"""
     fonts = paths.font_parts(variant, space)
+    targets = paths.CACHE_FONT_TARGETS.get(region) or {}
+    if variant == paths.OPEN_VARIANT and targets:
+        cache = paths.cache_font_part(variant, space)
+        if not os.path.exists(cache):
+            sys.exit("缺日版字库资源 %s：先跑 %s" % (cache, FONT_STEP[variant]))
+        fonts = [(name, cache if name in targets else path) for name, path in fonts]
+    elif variant == paths.ORIGIN_VARIANT and targets:
+        print("  提示：origin 变体的日版字库没做 JUTCacheFont 重排，Fontjp 会崩",
+              file=sys.stderr)
     for name, path in fonts:
         if not os.path.exists(path):
             sys.exit("缺字库资源 %s：先跑 %s" % (path, FONT_STEP[variant]))

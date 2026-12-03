@@ -66,6 +66,10 @@ def bundle_assets(name):
     for filename, path in fonts:
         if not os.path.exists(path):
             sys.exit("缺字库资源 %s：先跑 python scripts\\build_bfn.py --lang %s" % (path, name))
+    cache_font = paths.cache_font_part(paths.OPEN_VARIANT, space, name)
+    if not os.path.exists(cache_font):
+        sys.exit("缺日版字库资源 %s：先跑 python scripts\\build_bfn.py --lang %s"
+                 % (cache_font, name))
     texts = paths.text_parts(paths.OPEN_VARIANT, space, name)
     if not texts:
         sys.exit("缺文本资源：先跑 python scripts\\build_bmg.py --lang %s" % name)
@@ -73,7 +77,8 @@ def bundle_assets(name):
                          paths.OPEN_VARIANT, space)
     return ([filename for filename, _path in fonts],
             [filename for filename, _path in texts],
-            [path for _filename, path in fonts] + [path for _filename, path in texts])
+            [path for _filename, path in fonts] + [cache_font]
+            + [path for _filename, path in texts])
 
 
 def font_regions():
@@ -132,6 +137,14 @@ def options_source(items, default_translation, default_locales, regions, font_fi
                  % ", ".join(lua_string(region) for region in regions))
     lines.append("    font_files = { %s },"
                  % ", ".join(lua_string(name) for name in font_files))
+    lines.append("    cache_fonts = {")
+    for region in regions:
+        targets = paths.CACHE_FONT_TARGETS.get(region)
+        if targets:
+            entries = ", ".join("[%s] = %s" % (lua_string(src), lua_string(dst))
+                                for src, dst in sorted(targets.items()))
+            lines.append("        [%s] = { %s }," % (lua_string(region), entries))
+    lines.append("    },")
     lines.append("    msg_files = { %s },"
                  % ", ".join(lua_string(name) for name in msg_files))
     lines.append("    ui = {")

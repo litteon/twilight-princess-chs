@@ -5,6 +5,7 @@ local log = require("dusklight.log")
 local host = require("dusklight.host")
 
 local opts = require("./options")
+local cache_fonts = opts.cache_fonts or {}
 
 local translation_var = config.register({
     name = "translation",
@@ -72,10 +73,12 @@ local function apply()
         end
     end
     for _, region in ipairs(opts.font_regions) do
+        local cache = cache_fonts[region]
         for _, name in ipairs(opts.font_files) do
+            local bundle_name = cache and cache[name] or name
             table.insert(handles,
                 overlay.add_file("/res/Font" .. region .. "/" .. name,
-                    "res/" .. translation .. "/" .. name))
+                    "res/" .. translation .. "/" .. bundle_name))
         end
     end
     log.info(string.format("overlaid %d files: %s + %s", #handles, translation,

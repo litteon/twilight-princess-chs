@@ -1,6 +1,7 @@
 """字库单页重打包：把多页字形拼成一张大图集，并把它写回 RARC（`MAP1` 的字形索引不动）。
 
-单页是硬要求：引擎按 `GLY1` 的 rows × cols 推页数再拼成一张纹理，页数多了拼合高度超纹理上限。
+欧美版 JUTResFont 要求单页：引擎按 `GLY1` 的 rows × cols 推页数再拼成一张纹理，页数多了拼合高度超纹理上限。
+日版走 JUTCacheFont，字库布局由 build_bfn.py 的 fontres_jp.arc 处理。
 """
 
 import struct

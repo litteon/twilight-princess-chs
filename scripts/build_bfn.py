@@ -27,6 +27,9 @@ KB_JSON = paths.kb_json(paths.DEFAULT_CODE_SPACE)
 
 CELL = 48                      # 字形格边长（与原字库一致；引擎按格取纹理 UV）
 ROWS = 64                      # 图集横向格数：纹理宽 = ROWS*CELL，高 = 列数*CELL
+# 日版主字库走 JUTCacheFont：缓存 = calcCacheSize(512, 200) = (512 + 64) * 200 字节；
+# 缓存页大小 = GLY1.textureSize + 0x40，一页都放不下时字库创建失败，画字时崩。
+JP_FONT_CACHE_BYTES = (512 + 64) * 200
 ASCII_LO, ASCII_HI = 0x20, 0x7F
 BLANK_SLOT = ASCII_HI - ASCII_LO        # 0x7F（DEL，不渲染）= 通用空白格
 # (ascent, descent, width, leading)：与游戏排版对齐的度量，config 的 fonts.<name> 可覆盖。
@@ -120,6 +123,28 @@ def geometry(total):
             "numColumns": cols, "textureWidth": tw, "textureHeight": th}
 
 
+def cache_geometry(total):
+    """GLY1 字段：一页一个字形，页大小能放进日版 JUTCacheFont 的缓存。"""
+    return {"startCode": 0, "endCode": total, "cellWidth": CELL, "cellHeight": CELL,
+            "textureSize": CELL * CELL // 2, "textureFormat": 0, "numRows": 1,
+            "numColumns": 1, "textureWidth": CELL, "textureHeight": CELL}
+
+
+def cache_pages(atlas, fields, total):
+    """按 cache_geometry 排页：每页从单页图集里取一格，各自平铺。"""
+    rows = fields["numRows"]
+    cw, ch, tw = fields["cellWidth"], fields["cellHeight"], fields["textureWidth"]
+    out = bytearray()
+    for slot in range(total):
+        col, row = slot % rows, slot // rows
+        cell = bytearray(cw * ch)
+        for y in range(ch):
+            src = (row * ch + y) * tw + col * cw
+            cell[y * cw:(y + 1) * cw] = atlas[src:src + cw]
+        out += R.tile_i4(cell, cw, ch)
+    return bytes(out)
+
+
 def ink_boxes(atlas, fields):
     """{格: (x0, x1)}：图集里每格墨迹的横向范围，无墨迹的格不出现。"""
     tw, cw, ch = fields["textureWidth"], fields["cellWidth"], fields["cellHeight"]
@@ -167,13 +192,14 @@ def block(tag, payload):
     return tag + struct.pack(">I", size) + payload + b"\x00" * (size - 8 - len(payload))
 
 
-def build_bfn(slots, fields, atlas, metrics, wid):
+def build_bfn(slots, fields, tiled, metrics, wid):
     """拼 BFN：INF1 / GLY1 / MAP1(method 0) / MAP1(method 3) / WID1。"""
     ascent, descent, width, leading = metrics
     inf1 = block(b"INF1", struct.pack(">HHHHHH", 2, ascent, descent, width, leading, 0))
 
-    tiled = R.tile_i4(atlas, fields["textureWidth"], fields["textureHeight"])
-    assert len(tiled) == fields["textureSize"], (len(tiled), fields["textureSize"])
+    cells = fields["numRows"] * fields["numColumns"]
+    pages = (fields["endCode"] - fields["startCode"] + cells - 1) // cells
+    assert len(tiled) == fields["textureSize"] * pages, (len(tiled), fields["textureSize"], pages)
     gly1_head = struct.pack(">HHHHIHHHHH", fields["startCode"], fields["endCode"],
                             fields["cellWidth"], fields["cellHeight"], fields["textureSize"],
                             0, fields["numRows"], fields["numColumns"],
@@ -212,8 +238,8 @@ def engine_lookup(bfn, code):
     return None
 
 
-def self_check(arc, inner, slots, fields, wid, kb):
-    """按引擎取法验归档与 BFN 结构（归档文件表 / 块表 / 查表 / 单页）。"""
+def self_check(arc, inner, slots, fields, wid, kb, pages_expected=1):
+    """按引擎取法验归档与 BFN 结构（归档文件表 / 块表 / 查表 / 页数）。"""
     hdr = struct.unpack_from(">I", arc, 8)[0]
     nfiles = struct.unpack_from(">I", arc, hdr + 0x08)[0]
     file_off = hdr + struct.unpack_from(">I", arc, hdr + 0x0C)[0]
@@ -244,10 +270,11 @@ def self_check(arc, inner, slots, fields, wid, kb):
     gf = R.gly1_fields(found, g[1])
     for k, v in fields.items():
         assert gf[k] == v, "GLY1 字段 %s：%s != %s" % (k, gf[k], v)
-    assert len(found) >= g[1] + g[2] and g[2] == 0x20 + gf["textureSize"], "GLY1 块长不对"
+    assert len(found) >= g[1] + g[2] \
+        and g[2] == 0x20 + gf["textureSize"] * pages_expected, "GLY1 块长不对"
     pages = (gf["endCode"] - gf["startCode"] + gf["numRows"] * gf["numColumns"] - 1) \
         // (gf["numRows"] * gf["numColumns"])
-    assert pages == 1, "不是单页：%d" % pages
+    assert pages == pages_expected, "页数不对：%d != %d" % (pages, pages_expected)
 
     m0 = [b for b in blocks if b[0] == b"MAP1" and struct.unpack_from(">H", found, b[1] + 8)[0] == 0]
     assert len(m0) == 1 and struct.unpack_from(">H", found, m0[0][1] + 0x0A)[0] == ASCII_LO, \
@@ -327,7 +354,8 @@ def main():
                  if s not in boxes and ord(c) > 0x20 and ord(c) != 0x7F and not c.isspace()]
         assert not blank, "这些字符渲染成空字形：%s" % [(hex(s), roster[s]) for s in blank[:10]]
         wid = wid_entries(roster, boxes, font.read_advances(ttf), total, width)
-        bfn = build_bfn(code_slots, fields, atlas, (ascent, descent, width, leading), wid)
+        tiled = R.tile_i4(atlas, fields["textureWidth"], fields["textureHeight"])
+        bfn = build_bfn(code_slots, fields, tiled, (ascent, descent, width, leading), wid)
 
         w = rarc.Writer(part)
         w.add(inner, bfn)
@@ -339,6 +367,19 @@ def main():
         print("   wrote %s (BFN %d 字节 -> 归档 %d 字节 -> yaz0 %d 字节)"
               % (path, len(bfn), len(raw), os.path.getsize(path)))
         if part == paths.MAIN_FONT:
+            cache_fields = cache_geometry(total)
+            cache_bfn = build_bfn(code_slots, cache_fields, cache_pages(atlas, fields, total),
+                                  (ascent, descent, width, leading), wid)
+            w2 = rarc.Writer(part)
+            w2.add(inner, cache_bfn)
+            raw2 = w2.build()
+            self_check(raw2, inner, code_slots, cache_fields, wid, kb, pages_expected=total)
+            assert JP_FONT_CACHE_BYTES // (cache_fields["textureSize"] + 0x40) >= 1
+            cache_path = os.path.join(OUT_DIR, paths.CACHE_FONT_ARC)
+            with open(cache_path, "wb") as f:
+                f.write(yaz0.encode(raw2))
+            print("   wrote %s (BFN %d 字节 -> 归档 %d 字节 -> yaz0 %d 字节)"
+                  % (cache_path, len(cache_bfn), len(raw2), os.path.getsize(cache_path)))
             tables[part] = {
                 "aliases": [["%04X" % c, "%04X" % slots[c]] for c in kb],
                 "new_chars": {"%04X" % slots[c]: char for c, char in kb_chars},

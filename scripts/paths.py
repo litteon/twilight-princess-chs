@@ -36,8 +36,12 @@ FONT_KEYS = tuple(key for key, _arc, _inner in FONT_PARTS)
 FONT_ARC_NAMES = {key: arc for key, arc, _inner in FONT_PARTS}
 FONT_INNER_NAMES = {key: inner for key, _arc, inner in FONT_PARTS}
 FONT_PART_NAMES = tuple(FONT_ARC_NAMES[key] for key in FONT_KEYS)
+# 日版主字库：一页一个字形，给 JUTCacheFont 用；只有 open 变体的 build_bfn 产出
+CACHE_FONT_ARC = "fontres_jp.arc"
 # 主字库：画对话正文、菜单、栏位文字；键盘别名表也以它为键
 MAIN_FONT = FONT_KEYS[0]
+# 日版 JUTCacheFont 只吃 CACHE_FONT_ARC：写 Fontjp 时把主字库换成它
+CACHE_FONT_TARGETS = {"jp": {FONT_ARC_NAMES[MAIN_FONT]: CACHE_FONT_ARC}}
 
 
 def parts_dir(variant, space=None, name=None):
@@ -59,6 +63,11 @@ def font_part(key, variant, space=None, name=None):
 def font_parts(variant, space=None, name=None):
     """[(资源名, 路径)]：变体的两套字库资源。"""
     return [(FONT_ARC_NAMES[key], font_part(key, variant, space, name)) for key in FONT_KEYS]
+
+
+def cache_font_part(variant, space=None, name=None):
+    """open 变体主字库的日版缓存版路径。"""
+    return os.path.join(parts_dir(variant, space, name), CACHE_FONT_ARC)
 
 
 def text_parts(variant, space=None, name=None):
