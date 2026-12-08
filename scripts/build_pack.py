@@ -149,6 +149,14 @@ def overlay_entries(variant, space, region, language):
     texts = paths.text_parts(variant, space)
     if not texts:
         sys.exit("缺文本资源：先跑 %s（%s）" % (TEXT_STEP[variant], paths.parts_dir(variant, space)))
+    msg_targets = paths.JP_MSG_TARGETS.get(region) or {}
+    if variant == paths.OPEN_VARIANT and msg_targets:
+        jp_msg = paths.jp_msg_part(variant, space)
+        if not os.path.exists(jp_msg):
+            sys.exit("缺日版单位表资源 %s：先跑 %s" % (jp_msg, TEXT_STEP[variant]))
+        texts = [(n, jp_msg if n in msg_targets else p) for n, p in texts]
+    elif variant == paths.ORIGIN_VARIANT and msg_targets:
+        print("  提示：origin 变体的日版单位表没做日版重排，钓鱼会崩", file=sys.stderr)
     return ([("overlay/res/%s/%s" % (paths.font_dir(region), n), p) for n, p in fonts]
             + [("overlay/res/%s/%s" % (paths.msg_dir(language), n), p) for n, p in texts])
 

@@ -116,6 +116,72 @@ def build_unit(src, spec, resource, shape, rows, remap):
     return head + body
 
 
+def build_unit_jp(src, spec, resource, shape, rows, remap):
+    """日版单位表：引擎按 0x1C 字节步进取条目（不看 INF1 的 entryLength），读数为空、单位文案放 DAT1。
+    头部 size 要含 0x20 头，否则段扫描到不了 STR1，取不到它，画字时空指针崩溃。
+    """
+    secs = dict((t, (o, s)) for t, o, s in PST.sections(src))
+    inf, dat, str1 = secs.get(b"INF1"), secs.get(b"DAT1"), secs.get(b"STR1")
+    if not (inf and dat and str1) or shape.get("pool") != "STR1":
+        sys.exit("%s 的类型与归档不符（string_pairs 需要 INF1 + DAT1 + STR1）" % resource)
+    n, esize = struct.unpack_from(">HH", src, inf[0] + 8)
+    assert n == spec["entries"], (n, spec["entries"])
+
+    cells = shape.get("cells") or {}
+    cell = "other" if "other" in cells else sorted(cells)[0]
+    dat1 = bytearray()
+    entries = bytearray()
+    for k in range(n):
+        tokens = texts.parse_literal(rows["%s/%d/%s" % (resource, k, cell)])
+        entries += struct.pack(">I", len(dat1)) + b"\x00" * 24
+        dat1 += PST.encode(tokens, remap)
+
+    body = block(b"INF1", struct.pack(">HH", n, 0x1C) + b"\x00" * 4 + bytes(entries))
+    body += block(b"DAT1", bytes(dat1))
+    body += block(b"STR1", b"\x00\x00")
+    head = (b"MESG" + b"bmg1" + struct.pack(">II", 0x20 + len(body), 3)
+            + bytes((ENCODING,)) + b"\x00" * 15)
+    return head + body
+
+
+def self_check_jp_unit(blob, entries):
+    size = struct.unpack_from(">I", blob, 8)[0]
+    assert size == len(blob), "日版单位表头部 size 要含 0x20 头"
+    pos, secs = 0x20, {}
+    while pos < size:
+        tag = blob[pos : pos + 4]
+        sz = struct.unpack_from(">I", blob, pos + 4)[0]
+        secs.setdefault(tag, (pos, sz))
+        pos += sz
+    inf, dat, str1 = secs.get(b"INF1"), secs.get(b"DAT1"), secs.get(b"STR1")
+    assert inf and dat and str1, "日版单位表缺段：%r" % sorted(secs)
+    n, esize = struct.unpack_from(">HH", blob, inf[0] + 8)
+    assert (n, esize) == (entries, 0x1C), (n, esize)
+    dat_start, dat_len = dat[0] + 8, dat[1] - 8
+    for k in range(n):
+        e = inf[0] + 0x10 + k * esize
+        off = struct.unpack_from(">I", blob, e)[0]
+        assert off < dat_len, "单位 %d 的 DAT1 偏移越界" % k
+        end = blob.find(b"\x00\x00", dat_start + off, dat_start + dat_len)
+        assert end >= 0, "单位 %d 的字符串没结尾" % k
+        assert not any(struct.unpack_from(">12H", blob, e + 4)), "单位 %d 的读数偏移应为空串" % k
+    pool = blob[str1[0] + 8 : str1[0] + str1[1]]
+    assert pool[:2] == b"\x00\x00", "STR1 开头要是空串"
+
+
+def self_check_jp_arc(jp_raw, raw, spec, shapes):
+    normal = material.rarc_files(raw)
+    jp = material.rarc_files(jp_raw)
+    assert set(jp) == set(normal), "日版归档的文件集合与原归档不同"
+    for f in spec["files"]:
+        name = f["name"]
+        unit = "entries" in f and shapes[os.path.splitext(name)[0]]["shape"] == "string_pairs"
+        if unit:
+            self_check_jp_unit(jp[name], f["entries"])
+        else:
+            assert jp[name] == normal[name], "%s 在日版归档里不该变" % name
+
+
 def expand_attrs(spec):
     """每条消息的属性字节（表里存去重表 + 每段的重复次数）。"""
     pool = [bytes.fromhex(h) for h in spec["attrs"]]
@@ -259,28 +325,46 @@ def main():
 
     # ---- 第二遍：逐归档重建
     os.makedirs(OUT_DIR, exist_ok=True)
+    jp_targets = paths.JP_MSG_TARGETS["jp"]
     for base, spec in sorted(index.items()):
-        w = rarc.Writer(os.path.splitext(base)[0])
+        stem = os.path.splitext(base)[0]
+        w = rarc.Writer(stem)
+        jp_name = jp_targets.get(base)
+        wj = rarc.Writer(stem) if jp_name else None
+        differ = False
         for f in spec["files"]:
             if "entries" not in f:
-                w.add(f["name"], blobs[(base, f["name"])])
-                continue
-            resource = os.path.splitext(f["name"])[0]
-            shape = shapes[resource]
-            src = blobs[(base, f["name"])]
-            if shape["shape"] == "messages":
-                w.add(f["name"], build_messages(src, f, resource, rows, remap,
-                                                default_names=(f["name"] == "zel_00.bmg")))
-            elif shape["shape"] == "string_pairs":
-                w.add(f["name"], build_unit(src, f, resource, shape, rows, remap))
+                data = blobs[(base, f["name"])]
             else:
-                sys.exit("不认识的类型 %r（%s）" % (shape["shape"], resource))
+                resource = os.path.splitext(f["name"])[0]
+                shape = shapes[resource]
+                src = blobs[(base, f["name"])]
+                if shape["shape"] == "messages":
+                    data = build_messages(src, f, resource, rows, remap,
+                                          default_names=(f["name"] == "zel_00.bmg"))
+                elif shape["shape"] == "string_pairs":
+                    data = build_unit(src, f, resource, shape, rows, remap)
+                else:
+                    sys.exit("不认识的类型 %r（%s）" % (shape["shape"], resource))
+            w.add(f["name"], data)
+            if wj:
+                jdata = (build_unit_jp(src, f, resource, shape, rows, remap)
+                         if "entries" in f and shape["shape"] == "string_pairs" else data)
+                differ = differ or jdata != data
+                wj.add(f["name"], jdata)
         out = os.path.join(OUT_DIR, base)
         raw = w.build()
         self_check(raw, spec, shapes)
         with open(out, "wb") as fh:
             fh.write(yaz0.encode(raw))
         print("  %-14s %d 文件 -> %d 字节" % (base, len(spec["files"]), os.path.getsize(out)))
+        if differ:
+            jraw = wj.build()
+            self_check_jp_arc(jraw, raw, spec, shapes)
+            jout = os.path.join(OUT_DIR, jp_name)
+            with open(jout, "wb") as fh:
+                fh.write(yaz0.encode(jraw))
+            print("  %-14s 日版单位表 -> %d 字节" % (jp_name, os.path.getsize(jout)))
 
     inputs = paths.inputs_of(TEXTS, paths.msg_index_json(),
                              os.path.join(paths.DATA, "name_keyboard.json"),

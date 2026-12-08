@@ -6,6 +6,7 @@ local host = require("dusklight.host")
 
 local opts = require("./options")
 local cache_fonts = opts.cache_fonts or {}
+local jp_msgs = opts.jp_msgs or {}
 
 local translation_var = config.register({
     name = "translation",
@@ -66,10 +67,12 @@ local function apply()
     end
     local translation = current_translation()
     for _, code in ipairs(codes) do
+        local msg = jp_msgs[code]
         for _, name in ipairs(opts.msg_files) do
+            local bundle_name = msg and msg[name] or name
             table.insert(handles,
                 overlay.add_file("/res/Msg" .. code .. "/" .. name,
-                    "res/" .. translation .. "/" .. name))
+                    "res/" .. translation .. "/" .. bundle_name))
         end
     end
     for _, region in ipairs(opts.font_regions) do

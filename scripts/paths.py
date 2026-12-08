@@ -38,10 +38,14 @@ FONT_INNER_NAMES = {key: inner for key, _arc, inner in FONT_PARTS}
 FONT_PART_NAMES = tuple(FONT_ARC_NAMES[key] for key in FONT_KEYS)
 # 日版主字库：一页一个字形，给 JUTCacheFont 用；只有 open 变体的 build_bfn 产出
 CACHE_FONT_ARC = "fontres_jp.arc"
+# 日版消息库：zel_unit 的条目结构不同；只有 open 变体的 build_bmg 产出
+JP_MSG_ARC = "bmgres_jp.arc"
 # 主字库：画对话正文、菜单、栏位文字；键盘别名表也以它为键
 MAIN_FONT = FONT_KEYS[0]
 # 日版 JUTCacheFont 只吃 CACHE_FONT_ARC：写 Fontjp 时把主字库换成它
 CACHE_FONT_TARGETS = {"jp": {FONT_ARC_NAMES[MAIN_FONT]: CACHE_FONT_ARC}}
+# 日版单位表只吃 JP_MSG_ARC：写 Msgjp 时把 bmgres.arc 换成它
+JP_MSG_TARGETS = {"jp": {"bmgres.arc": JP_MSG_ARC}}
 
 
 def parts_dir(variant, space=None, name=None):
@@ -70,12 +74,18 @@ def cache_font_part(variant, space=None, name=None):
     return os.path.join(parts_dir(variant, space, name), CACHE_FONT_ARC)
 
 
+def jp_msg_part(variant, space=None, name=None):
+    """open 变体消息库的日版单位表版路径。"""
+    return os.path.join(parts_dir(variant, space, name), JP_MSG_ARC)
+
+
 def text_parts(variant, space=None, name=None):
     """[(资源名, 路径)]：变体自己那份文本资源（码位方案与它的字库配套）。"""
     d = parts_dir(variant, space, name)
     if not os.path.isdir(d):
         return []
-    return [(n, os.path.join(d, n)) for n in sorted(os.listdir(d)) if n.startswith("bmgres")]
+    return [(n, os.path.join(d, n)) for n in sorted(os.listdir(d))
+            if n.startswith("bmgres") and n != JP_MSG_ARC]
 
 # 字库与文本必须同一码位方案，所以中间产物目录与键盘期望表都按方案分开
 CODE_SPACES = ("own", "sjis")
